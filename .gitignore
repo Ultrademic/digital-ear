@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+*.egg
+.Python
+build/
+dist/
+.venv/
+venv/
+.env
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Generated test audio and reports (fixtures that belong in git are listed below)
+tests/_generated/
+
+# User / example audio — generate tones locally; do not commit tracks
+examples/*.wav
+examples/*.mp3
+examples/*.flac
+examples/*.ogg
+examples/*.m4a
+examples/*.aac
+examples/*.aiff
+*.DS_Store
+Thumbs.db
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*~

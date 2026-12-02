@@ -1,0 +1,6 @@
+# Minimum versions; newer releases in these series should work.
+# ffmpeg is recommended on PATH for mp3/m4a and other compressed formats.
+numpy>=1.24
+scipy>=1.11
+soundfile>=0.12.1
+librosa>=0.10.2
