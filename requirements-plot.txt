@@ -1,0 +1,2 @@
+# Optional: only needed for plot_ear.py (PNG charts). The core analyzer does not need matplotlib.
+matplotlib>=3.7

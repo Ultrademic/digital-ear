@@ -35,3 +35,8 @@ Thumbs.db
 .idea/
 *.swp
 *~
+
+# Generated plot output
+*.png
+plots/
+.env.*

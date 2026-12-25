@@ -2,7 +2,7 @@
 """Basis-label check: every numeric/null leaf must sit in a dict that carries a
 "basis" key, either directly or in an ancestor dict. Exits 1 and lists offenders."""
 import json, sys
-VALID = {"measured", "estimate", "interpretation", "setting"}  # must match basis_legend
+VALID = {"measured", "estimate", "derived", "interpretation", "setting", "not produced"}  # must match basis_legend ("derived" since v1.5)
 def walk(node, path, has_basis, bad):
     if isinstance(node, dict):
         hb = has_basis
