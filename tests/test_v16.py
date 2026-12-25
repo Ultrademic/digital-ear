@@ -84,7 +84,7 @@ try:
     # ---------------- per-band stereo correlation
     mono = pink(n, rng) * 0.1
     jm = report(write("mono.wav", mono))
-    check("tool is spectral-ear 1.6", jm["tool"] == "spectral-ear 1.6", jm["tool"])
+    check("tool is spectral-ear 1.6.1", jm["tool"] == "spectral-ear 1.6.1", jm["tool"])
     bc = jm["stereo"].get("band_correlation")
     check("mono file: stereo.band_correlation is null with a note",
           isinstance(bc, dict) and bc.get("value", "missing") is None and "note" in bc and "bands" not in bc, bc and bc.get("note"))
@@ -270,6 +270,97 @@ try:
             check("plot_ear.py: missing input exits 2 with no stdout", p.returncode == 2 and p.stdout == "")
     else:
         print("SKIP plot_ear.py not present next to analyze.py")
+
+    # ---------------- v1.6.1: analyze_file() API and --format agent
+    import importlib.util
+    spec161 = importlib.util.spec_from_file_location("analyze_mod_161", os.path.join(ROOT, "analyze.py"))
+    am161 = importlib.util.module_from_spec(spec161)
+    spec161.loader.exec_module(am161)
+    api = am161.analyze_file(os.path.join(nd, "pink_flat.wav"))
+    check("analyze_file() returns a report dict with tool spectral-ear 1.6.1",
+          isinstance(api, dict) and api.get("tool") == "spectral-ear 1.6.1" and api.get("schema") == "spectral_ear_measured_v1", api.get("tool") if isinstance(api, dict) else api)
+    try:
+        am161.analyze_file(os.path.join(tmp, "missing.wav"))
+        check("analyze_file(missing) raises AnalyzerError with code 2", False, "no exception")
+    except am161.AnalyzerError as e:
+        check("analyze_file(missing) raises AnalyzerError with code 2", e.code == 2, (e.code, str(e)))
+    empty_p = os.path.join(tmp, "empty161.wav")
+    open(empty_p, "wb").close()
+    try:
+        am161.analyze_file(empty_p)
+        check("analyze_file(empty file) raises AnalyzerError with code 5", False, "no exception")
+    except am161.AnalyzerError as e:
+        check("analyze_file(empty file) raises AnalyzerError with code 5", e.code == 5, e.code)
+
+    def basis_problems(node, has_basis=False, path="$", bad=None):
+        """Same rule as the public check_basis.py: every numeric/null leaf sits under a dict with 'basis'."""
+        bad = [] if bad is None else bad
+        valid = {"measured", "estimate", "derived", "interpretation", "setting", "not produced"}
+        if isinstance(node, dict):
+            hb = has_basis
+            if "basis" in node:
+                if node["basis"] not in valid:
+                    bad.append(path + ".basis invalid")
+                hb = True
+                if node["basis"] == "estimate" and "method" not in node and not has_basis:
+                    bad.append(path + ": estimate without method")
+            for k, v in node.items():
+                if k != "basis_legend":
+                    basis_problems(v, hb, path + "." + k, bad)
+        elif isinstance(node, list):
+            for i, v in enumerate(node):
+                basis_problems(v, has_basis, path + "[%d]" % i, bad)
+        elif (isinstance(node, (int, float)) and not isinstance(node, bool)) or node is None:
+            if not has_basis:
+                bad.append(path)
+        return bad
+
+    for label, src in (("stereo notch track", os.path.join(nd, "notch_2k_15db.wav")), ("mono track", os.path.join(tmp, "mono.wav"))):
+        full = subprocess.run([PY, os.path.join(ROOT, "analyze.py"), src, "--format", "json"], capture_output=True, text=True)
+        ag = subprocess.run([PY, os.path.join(ROOT, "analyze.py"), src, "--format", "agent"], capture_output=True, text=True)
+        aj = strict(ag.stdout) if ag.returncode == 0 else {}
+        fj = strict(full.stdout)
+        print(f"  {label}: --format json {len(full.stdout.encode())} bytes, --format agent {len(ag.stdout.encode())} bytes")
+        check(f"{label}: --format agent exits 0 and is valid strict JSON", ag.returncode == 0 and isinstance(aj, dict), ag.stderr[-200:])
+        check(f"{label}: agent output has agent_compact true", aj.get("agent_compact") is True)
+        probs = basis_problems(aj)
+        check(f"{label}: agent output keeps every numeric/null leaf labelled with basis", not probs, probs[:5])
+        check(f"{label}: agent output keeps mood/genre null (not produced)",
+              aj.get("interpretation", {}).get("mood", "x") is None and aj.get("interpretation", {}).get("genre", "x") is None
+              and aj.get("interpretation", {}).get("basis") == "interpretation")
+        check(f"{label}: agent output keeps loudness, integrity, stereo.band_correlation and spectrum.peaks",
+              all(k in aj for k in ("loudness", "integrity")) and "band_correlation" in aj.get("stereo", {}) and "peaks" in aj.get("spectrum", {}))
+        check(f"{label}: agent output is substantially smaller than --format json (< 60% of bytes)",
+              len(ag.stdout.encode()) < 0.6 * len(full.stdout.encode()), (len(ag.stdout.encode()), len(full.stdout.encode())))
+        # values unchanged: every value/basis pair in the full report is identical in the agent report
+        diffs = []
+        def cmp_vals(a, b, path="$"):
+            if isinstance(a, dict):
+                for k, v in a.items():
+                    if k in ("method", "limits", "basis_legend"):
+                        continue
+                    if k == "note" and k not in b:
+                        continue
+                    if not isinstance(b, dict) or k not in b:
+                        diffs.append(path + "." + k)
+                    else:
+                        cmp_vals(v, b[k], path + "." + k)
+            elif isinstance(a, list):
+                if not isinstance(b, list) or len(a) != len(b):
+                    diffs.append(path)
+                else:
+                    for i, (x, y) in enumerate(zip(a, b)):
+                        cmp_vals(x, y, path + "[%d]" % i)
+            elif a != b:
+                diffs.append(path)
+        cmp_vals(fj, aj)
+        check(f"{label}: agent output keeps every value and basis label identical to --format json", not diffs, diffs[:5])
+    mono_ag = strict(subprocess.run([PY, os.path.join(ROOT, "analyze.py"), os.path.join(tmp, "mono.wav"), "--format", "agent"],
+                                    capture_output=True, text=True).stdout)
+    bc = mono_ag["stereo"]["band_correlation"]
+    check("mono track: agent output keeps the mono note on stereo.band_correlation",
+          bc.get("value", "x") is None and "note" in bc, bc)
+
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

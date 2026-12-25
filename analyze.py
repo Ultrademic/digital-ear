@@ -14,6 +14,9 @@ Basis labels used in the output:
   interpretation  - not produced by this tool (no mood/genre claims)
 
 Changelog:
+  v1.6.1  Importable API: analyze_file(path) returns the report dict (raises AnalyzerError, with .code).
+        New optional --format agent: compact JSON (agent_compact: true) with the same values and basis
+        labels, minus verbose method/limits strings. Existing text/json/both output is unchanged.
   v1.6  Per-band stereo correlation (stereo.band_correlation), signal integrity (new top-level "integrity":
         DC offset per channel, clipped samples at |sample| >= 0.999, runs of >= 3 consecutive clipped samples,
         headroom below 0 dBTP), and 1/3-octave peak/resonance detection (spectrum.peaks, sections[].peaks),
@@ -44,7 +47,7 @@ import subprocess
 import sys
 import tempfile
 
-TOOL_VERSION = "spectral-ear 1.6"
+TOOL_VERSION = "spectral-ear 1.6.1"
 ANALYSIS_SR = 44100          # analysis rate; keeps the >7 kHz "air" band meaningful
 HOP = 512
 N_FFT = 2048
@@ -1125,24 +1128,73 @@ def text_report(res):
     return "\n".join(L)
 
 
+def check_input_path(path):
+    """Same input checks and exit codes as the command line. Raises AnalyzerError."""
+    if not path:
+        raise AnalyzerError("no input file given.", 2)
+    if not os.path.exists(path):
+        raise AnalyzerError(f"input file '{path}' does not exist.", 2)
+    if not os.path.isfile(path):
+        raise AnalyzerError(f"input '{path}' is not a regular file.", 2)
+    if os.path.getsize(path) == 0:
+        raise AnalyzerError(f"input file '{path}' is empty (0 bytes).", 5)
+
+
+def analyze_file(path):
+    """Import dependencies and analyze `path`, returning the report dict.
+
+    Raises AnalyzerError (with a .code attribute: 2 bad path, 3 missing dependency,
+    4 decode failure, 5 empty/silent/too-short audio) on failure."""
+    check_input_path(path)
+    mods = import_deps()
+    return analyze(path, mods)
+
+
+# --------------------------------------------------------------------------- compact agent output (v1.6.1)
+_NOTE_KEEP_WORDS = ("mono", "single-channel", "silent", "unavailable", "not available", "undefined", "dual")
+
+
+def compact_report(report):
+    """Return a compact copy of a report for agents: same values and basis labels, without verbose
+    'method' and 'limits' strings. 'note' is kept when the value is null/unavailable or the note explains
+    a mono, dual-mono or silent case. The input dict is not modified."""
+    def walk(node, key=None):
+        if isinstance(node, dict):
+            out = {}
+            null_value = "value" in node and node["value"] is None
+            for k, v in node.items():
+                if k == "limits" or (k == "method" and node.get("basis") != "estimate"):
+                    continue  # estimates keep their method name (it says how the guess was made)
+                if k == "note" and isinstance(v, str) and not null_value                         and not any(w in v.lower() for w in _NOTE_KEEP_WORDS)                         and node.get("basis") != "interpretation":
+                    continue
+                out[k] = walk(v, k)
+            return out
+        if isinstance(node, list):
+            return [walk(v, key) for v in node]
+        return node
+    c = walk(report)
+    if isinstance(c.get("basis_legend"), dict):
+        c["basis_legend"] = {k: k for k in c["basis_legend"]}
+        c["basis_legend_note"] = "keys only in compact mode; see the full --format json report or README for definitions"
+    out = {"agent_compact": True}
+    out.update(c)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description="Measured-only audio analyzer (no fabricated output).")
     ap.add_argument("input", nargs="?", help="audio file (wav/mp3/flac/ogg; m4a/aac and others via ffmpeg)")
     ap.add_argument("--input", "-i", dest="input_flag", help="same as positional input (compat with old analyzer)")
-    ap.add_argument("--format", choices=["text", "json", "both"], default="both",
-                    help="stdout content (default both: text report, then JSON)")
+    ap.add_argument("--format", choices=["text", "json", "both", "agent"], default="both",
+                    help="stdout content (default both: text report, then JSON; agent: compact JSON)")
     ap.add_argument("--json-out", help="also write JSON to this file")
     ap.add_argument("--text-out", help="also write text report to this file")
     a = ap.parse_args()
     path = a.input or a.input_flag
-    if not path:
-        fail("no input file given.", 2)
-    if not os.path.exists(path):
-        fail(f"input file '{path}' does not exist.", 2)
-    if not os.path.isfile(path):
-        fail(f"input '{path}' is not a regular file.", 2)
-    if os.path.getsize(path) == 0:
-        fail(f"input file '{path}' is empty (0 bytes).", 5)
+    try:
+        check_input_path(path)
+    except AnalyzerError as e:
+        fail(str(e), e.code)
     try:
         mods = import_deps()
         res = analyze(path, mods)
@@ -1164,6 +1216,8 @@ def main():
         print("\n=== JSON ===")
     if a.format in ("json", "both"):
         print(js)
+    if a.format == "agent":
+        print(json.dumps(compact_report(res), separators=(",", ":"), allow_nan=False))
 
 
 if __name__ == "__main__":

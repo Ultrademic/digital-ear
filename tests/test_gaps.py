@@ -16,7 +16,7 @@ def check(label, cond, extra=""):
     ok = ok and cond
 
 flat = run("pink_flat.wav")
-check("tool is 1.6", flat["tool"] == "spectral-ear 1.6")
+check("tool is 1.6.1", flat["tool"] == "spectral-ear 1.6.1")
 check("control (flat pink noise): no gap", flat["spectrum"]["gaps"]["value"] == [], flat["spectrum"]["gaps"]["value"])
 lv = flat["spectrum"]["third_octave"]["level_db"]
 check("control: pink noise is flat per 1/3 octave (spread of 100 Hz-12.5 kHz bands <= 1.5 dB)",

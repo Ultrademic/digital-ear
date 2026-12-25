@@ -1,4 +1,6 @@
-# Digital Ear (Spectral Ear) v1.6
+# Digital Ear (Spectral Ear) v1.6.1
+
+Digital Ear (Spectral Ear) turns any mix into a labeled, measured-only JSON or text report — no mood or genre guesses, and no silent fallbacks if decoding fails. It covers ITU-R BS.1770-4 loudness and true peak, 1/3-octave spectrum gaps and resonances, per-band stereo correlation, DC offset and clipping runs, A-B reference comparison, loop-seam checks, optional PNG charts, and an importable Python API with a compact `--format agent` mode. MIT-licensed by Ultrademic Studios.
 
 A measured-only audio analyzer. It turns a track into a labeled report of what can actually be computed from the samples — not a mood, genre, or listening judgment. Digital Ear and Spectral Ear are two names for the same analyzer.
 
@@ -33,6 +35,24 @@ If a library is missing, the file cannot be decoded, or the audio is empty, sile
 - `requirements.txt` — core Python dependencies (no matplotlib)
 - `requirements-plot.txt` — optional dependency for `plot_ear.py` (`matplotlib>=3.7`)
 - `tests/` — synthetic checks and invalid-input fixtures
+
+## What's new in v1.6.1
+
+- **Importable Python API:** `analyze_file(path)` imports the dependencies, checks the path and returns the report as a dict (same content as `--format json`). On failure it raises `AnalyzerError`, whose `.code` matches the command-line exit codes (2 bad path, 3 missing dependency, 4 decode failure, 5 empty/silent/too-short audio).
+- **Compact agent output:** `python analyze.py TRACK --format agent` prints one compact JSON object with `"agent_compact": true`. Every value and its `basis` label is identical to `--format json`, but verbose `method` strings on measured and derived fields (estimates keep their method) and `limits` strings are dropped. A `note` is kept when a value is null or unavailable, or explains a mono, dual-mono or silent case. `basis_legend` is reduced to its keys. On the 24 s stereo notch test track: 12,268 bytes versus 28,754 bytes for `--format json`.
+- **`compact_report(report)`:** the same compaction for Python callers. It does not modify its input.
+- `--format text`, `json` and `both` are unchanged, and all v1.6 fields are unchanged.
+
+```python
+from analyze import analyze_file, compact_report, AnalyzerError
+
+try:
+    report = analyze_file("track.wav")
+except AnalyzerError as e:
+    print("analysis failed:", e, "code", e.code)
+else:
+    small = compact_report(report)
+```
 
 ## What's new in v1.6
 
@@ -143,6 +163,7 @@ For mp3, m4a/aac, and some other compressed formats, install [ffmpeg](https://ff
 python analyze.py TRACK --format text
 python analyze.py TRACK --json-out out.json --text-out out.txt
 python analyze.py TRACK --format json
+python analyze.py TRACK --format agent   # compact JSON for AI agents / LLM prompts (v1.6.1)
 
 # duration guard before decoding (e.g. 6 minutes = 360 s)
 python run_ear.py TRACK --max-duration-s 360
