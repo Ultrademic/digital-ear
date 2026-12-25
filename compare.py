@@ -294,6 +294,25 @@ def compare(target, reference, t_src, r_src):
                                      "onsets/s", "target mean onset density minus reference mean onset density"),
     }
 
+    # v1.7.0: harmonic/percussive split (optional; older reports have no hpss block)
+    hpt, hpr = T.get("hpss"), R.get("hpss")
+    if isinstance(hpt, dict) and isinstance(hpr, dict):
+        hpss = {
+            "harmonic_share_pct_delta": delta(val(hpt.get("harmonic_share_pct")), val(hpr.get("harmonic_share_pct")),
+                                              "percentage points", "target minus reference harmonic energy share (%)", n=2),
+            "percussive_share_pct_delta": delta(val(hpt.get("percussive_share_pct")), val(hpr.get("percussive_share_pct")),
+                                                "percentage points", "target minus reference percussive energy share (%)", n=2),
+            "residual_share_pct_delta": delta(val(hpt.get("residual_share_pct")), val(hpr.get("residual_share_pct")),
+                                              "percentage points", "target minus reference residual energy share (%)", n=2),
+            "hpr_db_delta": delta(val(hpt.get("hpr_db")), val(hpr.get("hpr_db")),
+                                   "dB", "target minus reference harmonic-to-percussive ratio (dB)", n=2,
+                                   missing="not available: harmonic-to-percussive ratio undefined or missing in one or both reports"),
+        }
+    else:
+        miss = "not available: one or both reports have no 'hpss' block (Spectral Ear older than 1.7.0)"
+        hpss = {k: {"value": None, "basis": "derived", "note": miss} for k in (
+            "harmonic_share_pct_delta", "percussive_share_pct_delta", "residual_share_pct_delta", "hpr_db_delta")}
+
     return {
         "schema": "spectral_ear_compare_v1",
         "tool": TOOL_VERSION,
@@ -310,6 +329,7 @@ def compare(target, reference, t_src, r_src):
         "stereo": stereo,
         "integrity": integ,
         "rhythm": rhythm,
+        "hpss": hpss,
         "interpretation": {"basis": "interpretation", "note": "Not produced. This tool reports numeric differences only."},
     }
 
@@ -404,6 +424,14 @@ def text_report(c):
     L.append(f"  Tempo [from estimates]: {_f(c['rhythm']['tempo_bpm_delta'], 'BPM')}")
     L.append(f"  Onset density: {_f(c['rhythm']['onset_density_delta'], 'onsets/s')}")
     L.append("")
+    if "hpss" in c:
+        h = c["hpss"]
+        L.append("HARMONIC / PERCUSSIVE [derived, HPSS]")
+        L.append(f"  Harmonic share: {_f(h['harmonic_share_pct_delta'], 'pp')}")
+        L.append(f"  Percussive share: {_f(h['percussive_share_pct_delta'], 'pp')}")
+        L.append(f"  Residual share: {_f(h['residual_share_pct_delta'], 'pp')}")
+        L.append(f"  H/P ratio: {_f(h['hpr_db_delta'], 'dB')}")
+        L.append("")
     L.append("Interpretation: none. This comparison reports numeric differences only.")
     return "\n".join(L)
 

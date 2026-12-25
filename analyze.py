@@ -14,6 +14,11 @@ Basis labels used in the output:
   interpretation  - not produced by this tool (no mood/genre claims)
 
 Changelog:
+  v1.7.0  Harmonic/percussive separation (new top-level "hpss"): energy shares of the harmonic, percussive and
+        residual parts of a soft-mask HPSS on the mono mix at 22,050 Hz (n_fft 2048, hop 1024), the
+        harmonic-to-percussive ratio in dB, and a low/mid/high breakdown. New --format srt and --format vtt
+        export the estimated section spans as subtitle cues labelled only with measured values.
+        All earlier fields are unchanged.
   v1.6.2  Low-sample-rate warning: when the native sample rate is below the 44.1 kHz analysis rate, a
         note on spectrum (spectrum.note) and on stereo.band_correlation (stereo files) says the audio was
         upsampled and names the Nyquist limit and the bands it truncates or removes. The text report prints
@@ -38,7 +43,7 @@ Changelog:
   v1.2  Offset rejection, section-boundary gating.
 
 Usage:
-  analyze.py TRACK [--json-out FILE] [--text-out FILE] [--format text|json|both]
+  analyze.py TRACK [--json-out FILE] [--text-out FILE] [--format text|json|both|agent|srt|vtt]
 
 Exit codes: 2 bad input path, 3 missing dependency, 4 decode failure,
             5 empty/silent/too-short audio, 1 unexpected internal error.
@@ -51,7 +56,7 @@ import subprocess
 import sys
 import tempfile
 
-TOOL_VERSION = "spectral-ear 1.6.2"
+TOOL_VERSION = "spectral-ear 1.7.0"
 ANALYSIS_SR = 44100          # analysis rate; keeps the >7 kHz "air" band meaningful
 HOP = 512
 N_FFT = 2048
@@ -833,6 +838,7 @@ def analyze(path, mods):
             "dynamic_range_db": m(r(p95 - p10, 1), "dB", "95th minus 10th percentile of short-term (46 ms) RMS dB, non-silent frames"),
             "clipped_sample_fraction": m(r(float(np.mean(np.abs(y) >= 0.999)), 6), None, "|sample| >= 0.999"),
         },
+        "hpss": measure_hpss(mono, native_sr, librosa, np),
         "harmony": {"key": key_block},
         "interpretation": {"mood": None, "genre": None, "basis": "interpretation",
                            "note": "Not measured. This tool does not infer mood or genre; any such claim is the reader's interpretation."},
@@ -1138,6 +1144,14 @@ def text_report(res):
                  f"{k['runner_up']} r={k['runner_up_correlation']}; {k['confidence_note']})")
     else:
         L.append(f"  Key [estimate]: none ({k['confidence_note']})")
+    hp = res.get("hpss")
+    if hp:
+        if hp["harmonic_share_pct"]["value"] is None:
+            L.append(f"HARMONIC / PERCUSSIVE [derived]: n/a ({hp['harmonic_share_pct'].get('note', 'undefined')})")
+        else:
+            L.append(f"HARMONIC / PERCUSSIVE [derived, HPSS at {hp['settings']['sample_rate_hz']} Hz]: "
+                     f"harmonic {hp['harmonic_share_pct']['value']}% | percussive {hp['percussive_share_pct']['value']}% | "
+                     f"residual {hp['residual_share_pct']['value']}% | H/P ratio {fmt_val(hp['hpr_db'])} dB")
     L.append("  Interpretation: none. Mood and genre are not measured by this tool.")
     return "\n".join(L)
 
@@ -1177,6 +1191,151 @@ def nyquist_warning(native_sr):
             f"Nyquist limit ({nyq:g} Hz). " + impact +
             "Upsampling cannot recreate content above that limit; 1/3-octave bands whose lower edge is above "
             "Nyquist carry no real energy (near the -200 dB floor), and band shares above it are not meaningful.")
+
+
+# --------------------------------------------------------------------------- harmonic / percussive separation (v1.7.0)
+HPSS_SR = 22050
+HPSS_N_FFT = 2048
+HPSS_HOP = 1024
+HPSS_KERNEL = 31
+HPSS_BANDS = (("low", 0.0, 250.0), ("mid", 250.0, 4000.0), ("high", 4000.0, None))
+HPSS_METHOD = ("librosa.decompose.hpss (median-filter kernel 31 frames in time for the harmonic part and 31 bins in "
+               "frequency for the percussive part; soft masks with power 2.0 and margin 1.0) on the magnitude STFT "
+               "(Hann, n_fft 2048, hop 1024) of the mono mix resampled to 22050 Hz. With margin 1.0 the two masks sum to 1, "
+               "so |H| + |P| = |S| per bin. Energies are sums of squared magnitudes over all bins and frames: "
+               "share = sum(|X|^2) / sum(|S|^2). Because the masks are soft, sum(|H|^2) + sum(|P|^2) <= sum(|S|^2); "
+               "residual = sum(|S|^2) - sum(|H|^2) - sum(|P|^2) = sum(2*|H|*|P|), the energy where both masks overlap. "
+               "The three shares therefore add up to 100%. hpr_db = 10*log10(sum(|H|^2) / sum(|P|^2)). "
+               "Bands: low < 250 Hz, mid 250-4000 Hz, high >= 4000 Hz (up to 11025 Hz).")
+HPSS_LIMITS = ("HPSS is a signal-processing split, not a source separation: sustained tones and steady noise are counted as "
+               "harmonic, sharp attacks and broadband clicks as percussive, and ambiguous content falls into the residual. "
+               "Computed at 22050 Hz for speed, so only content up to 11025 Hz is included (content between 11025 Hz and the "
+               "analysis Nyquist is left out). Vibrato, pitch slides and very short notes can be counted as percussive. "
+               "Tracks shorter than about 1.5 s give the median filters little context.")
+
+
+def measure_hpss(mono, native_sr, librosa, np):
+    """Harmonic/percussive energy split of the mono mix (see HPSS_METHOD). Returns the hpss block."""
+    sig = np.asarray(mono, dtype=np.float32)
+    if ANALYSIS_SR != HPSS_SR:
+        sig = librosa.resample(sig, orig_sr=ANALYSIS_SR, target_sr=HPSS_SR)
+    S = np.abs(librosa.stft(sig, n_fft=HPSS_N_FFT, hop_length=HPSS_HOP)).astype(np.float64)
+    H, P = librosa.decompose.hpss(S, kernel_size=HPSS_KERNEL)
+    H = np.abs(H).astype(np.float64)
+    P = np.abs(P).astype(np.float64)
+    freqs = librosa.fft_frequencies(sr=HPSS_SR, n_fft=HPSS_N_FFT)
+    nyq = min(native_sr, ANALYSIS_SR) / 2.0
+    e_s, e_h, e_p = S ** 2, H ** 2, P ** 2
+
+    def shares(mask):
+        tot = float(e_s[mask].sum())
+        h = float(e_h[mask].sum())
+        p = float(e_p[mask].sum())
+        if not tot > 0:
+            return None
+        res = max(tot - h - p, 0.0)
+        return (100.0 * h / tot, 100.0 * p / tot, 100.0 * res / tot, tot)
+
+    block = {
+        "basis": "derived",
+        "method": HPSS_METHOD,
+        "limits": HPSS_LIMITS,
+        "settings": {"basis": "setting", "sample_rate_hz": HPSS_SR, "n_fft": HPSS_N_FFT, "hop_length": HPSS_HOP,
+                     "kernel_size": HPSS_KERNEL, "margin": 1.0, "power": 2.0, "signal": "mono mix"},
+    }
+    whole = shares(np.ones(S.shape[0], dtype=bool))
+    if whole is None:
+        why = "undefined: the mono mix has no STFT energy"
+        for k, unit in (("harmonic_share_pct", "%"), ("percussive_share_pct", "%"), ("residual_share_pct", "%"), ("hpr_db", "dB")):
+            block[k] = m(None, unit, basis="derived", note=why)
+        block["bands"] = {"basis": "derived", "value": None, "note": why}
+        return block
+    h_pct, p_pct, r_pct, tot = whole
+    block["harmonic_share_pct"] = m(r(h_pct, 2), "%", "100 * sum(|H|^2) / sum(|S|^2)", basis="derived")
+    block["percussive_share_pct"] = m(r(p_pct, 2), "%", "100 * sum(|P|^2) / sum(|S|^2)", basis="derived")
+    block["residual_share_pct"] = m(r(r_pct, 2), "%", "100 * (sum(|S|^2) - sum(|H|^2) - sum(|P|^2)) / sum(|S|^2)", basis="derived")
+    if p_pct > 0 and h_pct > 0:
+        block["hpr_db"] = m(r(10.0 * np.log10(h_pct / p_pct), 2), "dB",
+                            "10*log10(sum(|H|^2) / sum(|P|^2)); positive = more harmonic energy", basis="derived")
+    else:
+        block["hpr_db"] = m(None, "dB", basis="derived",
+                            note="undefined: " + ("harmonic" if h_pct <= 0 else "percussive") +
+                                 " energy is zero, so the ratio has no finite dB value")
+    bands = {}
+    for name, lo, hi in HPSS_BANDS:
+        mask = (freqs >= lo) & ((freqs < hi) if hi else True)
+        b = shares(mask)
+        top = hi if hi else float(HPSS_SR / 2)
+        entry = {"range_hz": [lo, top]}
+        if b is None:
+            entry.update({"harmonic_pct": None, "percussive_pct": None, "residual_pct": None, "share_of_total_pct": None,
+                          "note": "undefined: no STFT energy in this band"})
+        else:
+            entry.update({"harmonic_pct": r(b[0], 2), "percussive_pct": r(b[1], 2), "residual_pct": r(b[2], 2),
+                          "share_of_total_pct": r(100.0 * b[3] / tot, 2)})
+            if nyq <= lo:
+                entry["note"] = (f"no real content: band starts at or above the Nyquist limit ({nyq:g} Hz) "
+                                 f"of the native {native_sr} Hz file")
+            elif nyq < top:
+                entry["note"] = (f"partially above Nyquist: only {lo:g}-{nyq:g} Hz of this band can hold real content "
+                                 f"(native {native_sr} Hz)")
+        bands[name] = entry
+    block["bands"] = {"basis": "derived", "unit": "%",
+                      "method": ("same split per frequency band; *_pct are shares within the band, "
+                                 "share_of_total_pct is the band's share of all STFT energy"),
+                      "value": bands}
+    if native_sr < ANALYSIS_SR:
+        block["note"] = (f"upsampled from native {native_sr} Hz: no real content above the Nyquist limit ({nyq:g} Hz); "
+                         "the split only covers frequencies that exist in the file")
+    return block
+
+
+def _cue_time(ms, sep):
+    h, rem = divmod(int(ms), 3600000)
+    mnt, rem = divmod(rem, 60000)
+    sec, msec = divmod(rem, 1000)
+    return f"{h:02d}:{mnt:02d}:{sec:02d}{sep}{msec:03d}"
+
+
+def cue_export(res, kind):
+    """Section spans as SRT (kind='srt') or WebVTT (kind='vtt') cues. Labels use only measured section values."""
+    secs = res["timeline"]["sections"]
+    dur_ms = int(round(float(res["file"]["duration_s"]["value"]) * 1000))
+    sep = "," if kind == "srt" else "."
+    spans = [[int(round(float(s["start_s"]) * 1000)), int(round(float(s["end_s"]) * 1000)), s] for s in secs]
+    # contiguous, monotonic, within [0, duration], each cue at least 1 ms long
+    fixed, prev = [], 0
+    for i, (a, b, s) in enumerate(spans):
+        a = prev
+        if i == len(spans) - 1:
+            b = dur_ms
+        b = min(max(b, a + 1), dur_ms)
+        if a >= dur_ms:
+            break
+        fixed.append((a, b, s))
+        prev = b
+    if fixed and fixed[-1][1] < dur_ms:
+        a, _, s = fixed[-1]
+        fixed[-1] = (a, dur_ms, s)
+    blocks = []
+    for i, (a, b, s) in enumerate(fixed):
+        rms = s["rms_dbfs"]["value"]
+        rel = s["rms_vs_track_db"]["value"]
+        cent = s["spectral_centroid_hz"]["value"]
+        label = f"Section {s['index']} [estimate]"
+        bits = []
+        if rms is not None:
+            bits.append(f"RMS {rms:.1f} dBFS" + (f" ({rel:+.1f} dB vs track)" if rel is not None else ""))
+        if cent is not None:
+            bits.append(f"centroid {cent:.0f} Hz")
+        if bits:
+            label += " | " + " | ".join(bits)
+        timing = f"{_cue_time(a, sep)} --> {_cue_time(b, sep)}"
+        blocks.append(f"{i + 1}\n{timing}\n{label}" if kind == "srt" else f"{timing}\n{label}")
+    body = "\n\n".join(blocks)
+    if kind == "vtt":
+        return "WEBVTT\n\n" + body + ("\n" if body else "")
+    return body + ("\n" if body else "")
 
 
 def analyze_file(path):
@@ -1224,8 +1383,9 @@ def main():
     ap = argparse.ArgumentParser(description="Measured-only audio analyzer (no fabricated output).")
     ap.add_argument("input", nargs="?", help="audio file (wav/mp3/flac/ogg; m4a/aac and others via ffmpeg)")
     ap.add_argument("--input", "-i", dest="input_flag", help="same as positional input (compat with old analyzer)")
-    ap.add_argument("--format", choices=["text", "json", "both", "agent"], default="both",
-                    help="stdout content (default both: text report, then JSON; agent: compact JSON)")
+    ap.add_argument("--format", choices=["text", "json", "both", "agent", "srt", "vtt"], default="both",
+                    help="stdout content (default both: text report, then JSON; agent: compact JSON; "
+                         "srt/vtt: section spans as subtitle cues)")
     ap.add_argument("--json-out", help="also write JSON to this file")
     ap.add_argument("--text-out", help="also write text report to this file")
     a = ap.parse_args()
@@ -1257,6 +1417,8 @@ def main():
         print(js)
     if a.format == "agent":
         print(json.dumps(compact_report(res), separators=(",", ":"), allow_nan=False))
+    if a.format in ("srt", "vtt"):
+        sys.stdout.write(cue_export(res, a.format))
 
 
 if __name__ == "__main__":

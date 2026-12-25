@@ -16,7 +16,7 @@ def check(label, cond, extra=""):
     ok = ok and cond
 
 flat = run("pink_flat.wav")
-check("tool is 1.6.2", flat["tool"] == "spectral-ear 1.6.2")
+check("tool is 1.7.0", flat["tool"] == "spectral-ear 1.7.0")
 check("control (flat pink noise): no gap", flat["spectrum"]["gaps"]["value"] == [], flat["spectrum"]["gaps"]["value"])
 lv = flat["spectrum"]["third_octave"]["level_db"]
 check("control: pink noise is flat per 1/3 octave (spread of 100 Hz-12.5 kHz bands <= 1.5 dB)",
@@ -44,4 +44,8 @@ if os.path.exists(os.path.join(HERE, "test_v15.py")):
 if os.path.exists(os.path.join(HERE, "test_v16.py")):
     rc = subprocess.call([PY, os.path.join(HERE, "test_v16.py")])
     check("v1.6 checks (tests/test_v16.py) pass", rc == 0, rc)
+# ... and the v1.7.0 HPSS / spectrogram / cue-export checks.
+if os.path.exists(os.path.join(HERE, "test_v17.py")):
+    rc = subprocess.call([PY, os.path.join(HERE, "test_v17.py")])
+    check("v1.7 checks (tests/test_v17.py) pass", rc == 0, rc)
 sys.exit(0 if ok else 1)

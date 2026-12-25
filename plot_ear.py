@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Spectral Ear plots (optional, v1.6): PNG charts of measured data only.
+Spectral Ear plots (optional, v1.6; spectrogram v1.7.0): PNG charts of measured data only.
 
 Usage:
   plot_ear.py TARGET [--out-dir DIR] [--compare REF]
@@ -19,6 +19,12 @@ Writes into DIR (default: current directory):
                  and the measured energy curve is drawn instead), plus a readout of RMS, sample peak,
                  true peak and integrated LUFS.
 
+  spectrogram.png  (v1.7.0) log-frequency spectrogram of the mono mix, computed from the audio samples at the
+                 file's native sample rate (STFT, dB relative to the loudest bin, 90 dB range), with estimated
+                 section boundaries. When the native sample rate is below 44.1 kHz, a dashed line marks the
+                 native Nyquist limit and the area above it is shaded: nothing above that line is real content.
+                 Needs the audio file; with a JSON report only, it is skipped with a message on stderr.
+
 Needs matplotlib (not part of the core requirements): pip install -r requirements-plot.txt
 Exit codes: 0 ok, 1 unexpected internal error, 2 bad input path or argument, 3 matplotlib missing,
             4 decode failure / unreadable report, 5 empty, silent or too-short audio,
@@ -31,7 +37,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TOOL_VERSION = "spectral-ear-plot 1.6"
+TOOL_VERSION = "spectral-ear-plot 1.7.0"
 
 BG = "#12141a"
 PANEL = "#181b23"
@@ -298,10 +304,102 @@ def plot_dynamics(plt, np, rep, tpath, audio, out):
     plt.close(fig)
 
 
+def decode_native(audio):
+    """Return (mono float32 at the file's native sample rate, native_sr)."""
+    import soundfile as sf
+    try:
+        data, sr = sf.read(audio, dtype="float32", always_2d=True)
+    except Exception:
+        import tempfile
+        import shutil
+        ff = shutil.which("ffmpeg")
+        if not ff:
+            raise PlotError("could not decode audio for the spectrogram (ffmpeg not installed).", 4)
+        with tempfile.TemporaryDirectory() as td:
+            tmp = os.path.join(td, "d.wav")
+            p = subprocess.run([ff, "-nostdin", "-v", "error", "-y", "-i", audio, "-vn", "-c:a", "pcm_f32le", tmp],
+                               capture_output=True, text=True)
+            if p.returncode != 0:
+                raise PlotError("could not decode audio for the spectrogram.", 4)
+            data, sr = sf.read(tmp, dtype="float32", always_2d=True)
+    return data.mean(axis=1), int(sr)
+
+
+def plot_spectrogram(plt, np, rep, tpath, audio, out):
+    """Log-frequency spectrogram of the mono mix, drawn from the native-rate samples (v1.7.0)."""
+    from matplotlib.colors import LinearSegmentedColormap
+    from matplotlib.ticker import FixedLocator, FuncFormatter, NullLocator
+    mono, sr = decode_native(audio)
+    n_fft = 4096 if sr >= 32000 else 2048
+    hop = max(1, len(mono) // 1600)
+    hop = max(hop, n_fft // 8)
+    win = np.hanning(n_fft + 1)[:-1]
+    nfr = 1 + max(0, (len(mono) - n_fft) // hop) if len(mono) >= n_fft else 1
+    cols = []
+    for i in range(nfr):
+        seg = mono[i * hop:i * hop + n_fft]
+        if len(seg) < n_fft:
+            seg = np.pad(seg, (0, n_fft - len(seg)))
+        cols.append(np.abs(np.fft.rfft(seg * win)) ** 2)
+    P = np.array(cols).T  # [freq, frame]
+    ref = float(P.max()) if P.size else 0.0
+    D = 10.0 * np.log10(np.maximum(P, 1e-20) / max(ref, 1e-20))
+    freqs = np.fft.rfftfreq(n_fft, 1.0 / sr)
+    dur = len(mono) / sr
+    times = (np.arange(P.shape[1]) * hop + n_fft / 2.0) / sr
+    nyq = sr / 2.0
+    top_limit = 22050.0
+    ymax = min(nyq, top_limit) if sr >= 44100 else top_limit
+    ymin = 30.0
+
+    cmap = LinearSegmentedColormap.from_list("spectral_ear_dark", [
+        "#0b0d12", "#1d2b53", "#2f6f9f", "#5fb3c9", "#f2c14e", "#fff4d6"])
+    fig = plt.figure(figsize=(11, 6.2), dpi=120)
+    fig.patch.set_facecolor(BG)
+    ax = fig.add_subplot(1, 1, 1)
+    style(ax)
+    ax.grid(False)
+    mesh = ax.pcolormesh(times, freqs[1:], D[1:], shading="nearest", cmap=cmap, vmin=-90, vmax=0, rasterized=True)
+    ax.set_yscale("log")
+    ax.set_ylim(ymin, ymax)
+    ticks = [t for t in (30, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000) if ymin <= t <= ymax]
+    ax.yaxis.set_major_locator(FixedLocator(ticks))
+    ax.yaxis.set_minor_locator(NullLocator())
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, pos: f"{v / 1000:g}k" if v >= 1000 else f"{v:g}"))
+    ax.set_xlim(0, dur)
+    ax.set_xlabel("time (s)")
+    ax.set_ylabel("frequency (Hz, log scale)")
+    secs = ((rep.get("timeline") or {}).get("sections")) or []
+    for i, s in enumerate(secs):
+        if i > 0:
+            ax.axvline(s["start_s"], color=BOUND, lw=1.0, ls="--", label="section boundary [estimate]" if i == 1 else None)
+    upsampled = sr < 44100
+    if nyq < ymax:
+        ax.axhline(nyq, color="#ff7b72", lw=1.3, ls="--", label=f"native Nyquist {nyq:g} Hz")
+        ax.axhspan(nyq, ymax, color=BG, alpha=0.55, lw=0)
+        ax.text(dur * 0.995, nyq * 1.06, f"above native Nyquist ({nyq:g} Hz): no real content (native {sr} Hz)",
+                color="#ffb4ae", ha="right", va="bottom", fontsize=8)
+    if len(secs) > 1 or nyq < ymax:
+        ax.legend(loc="lower left", fontsize=8, facecolor=PANEL, edgecolor=GRID, labelcolor=FG, framealpha=0.85)
+    cb = fig.colorbar(mesh, ax=ax, pad=0.012)
+    cb.set_label("level (dB relative to the loudest bin)", color=FG, fontsize=8)
+    cb.ax.tick_params(colors=FG, labelsize=8)
+    cb.outline.set_edgecolor(GRID)
+    ax.set_title(f"Log-frequency spectrogram (mono mix, native {sr} Hz): {name_of(rep, tpath)}", loc="left", fontsize=11, color=FG)
+    foot = (f"{TOOL_VERSION} | tool: {rep.get('tool')} | STFT Hann n_fft {n_fft}, hop {hop} | "
+            f"sections: {len(secs)} (boundaries are estimates)")
+    if upsampled:
+        foot += f" | native rate below 44.1 kHz: dashed line marks the native Nyquist limit"
+    fig.text(0.01, 0.01, foot, color=MUTED, fontsize=7)
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    fig.savefig(out, facecolor=BG)
+    plt.close(fig)
+
+
 def main():
     ap = argparse.ArgumentParser(description="PNG charts of a Spectral Ear analysis (measured data only).")
     ap.add_argument("target", help="audio file or Spectral Ear JSON report")
-    ap.add_argument("--out-dir", default=".", help="directory for spectrum.png and dynamics.png (default: current)")
+    ap.add_argument("--out-dir", default=".", help="directory for spectrum.png, dynamics.png and spectrogram.png (default: current)")
     ap.add_argument("--compare", metavar="REF", help="reference audio file or JSON report to overlay on spectrum.png")
     a = ap.parse_args()
     try:
@@ -337,12 +435,20 @@ def main():
         d_out = os.path.join(a.out_dir, "dynamics.png")
         plot_spectrum(plt, rep, a.target, ref, a.compare, s_out)
         plot_dynamics(plt, np, rep, a.target, audio, d_out)
+        g_out = os.path.join(a.out_dir, "spectrogram.png")
+        if audio:
+            plot_spectrogram(plt, np, rep, a.target, audio, g_out)
     except PlotError as e:
         fail(str(e), e.code)
     except Exception as e:
         fail(f"internal error while plotting: {e.__class__.__name__}: {e}", 1)
     print(f"wrote {s_out}")
     print(f"wrote {d_out}")
+    if audio:
+        print(f"wrote {g_out}")
+    else:
+        print("skipped spectrogram.png: the target is a JSON report, which has no audio samples; "
+              "pass the audio file to draw the spectrogram", file=sys.stderr)
 
 
 if __name__ == "__main__":

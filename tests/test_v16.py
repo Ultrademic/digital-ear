@@ -84,7 +84,7 @@ try:
     # ---------------- per-band stereo correlation
     mono = pink(n, rng) * 0.1
     jm = report(write("mono.wav", mono))
-    check("tool is spectral-ear 1.6.2", jm["tool"] == "spectral-ear 1.6.2", jm["tool"])
+    check("tool is spectral-ear 1.7.0", jm["tool"] == "spectral-ear 1.7.0", jm["tool"])
     bc = jm["stereo"].get("band_correlation")
     check("mono file: stereo.band_correlation is null with a note",
           isinstance(bc, dict) and bc.get("value", "missing") is None and "note" in bc and "bands" not in bc, bc and bc.get("note"))
@@ -277,8 +277,8 @@ try:
     am161 = importlib.util.module_from_spec(spec161)
     spec161.loader.exec_module(am161)
     api = am161.analyze_file(os.path.join(nd, "pink_flat.wav"))
-    check("analyze_file() returns a report dict with tool spectral-ear 1.6.2",
-          isinstance(api, dict) and api.get("tool") == "spectral-ear 1.6.2" and api.get("schema") == "spectral_ear_measured_v1", api.get("tool") if isinstance(api, dict) else api)
+    check("analyze_file() returns a report dict with tool spectral-ear 1.7.0",
+          isinstance(api, dict) and api.get("tool") == "spectral-ear 1.7.0" and api.get("schema") == "spectral_ear_measured_v1", api.get("tool") if isinstance(api, dict) else api)
     try:
         am161.analyze_file(os.path.join(tmp, "missing.wav"))
         check("analyze_file(missing) raises AnalyzerError with code 2", False, "no exception")
@@ -377,7 +377,7 @@ try:
     sn = j16.get("spectrum", {}).get("note") or ""
     bn = j16.get("stereo", {}).get("band_correlation", {}).get("note") or ""
     check("v1.6.2: 16 kHz file --format json exits 0", r.returncode == 0, r.stderr[-200:])
-    check("v1.6.2: tool is spectral-ear 1.6.2", j16.get("tool") == "spectral-ear 1.6.2", j16.get("tool"))
+    check("v1.6.2: tool is spectral-ear 1.7.0", j16.get("tool") == "spectral-ear 1.7.0", j16.get("tool"))
     check("v1.6.2: 16 kHz spectrum.nyquist_hz is 8000.0", j16.get("spectrum", {}).get("nyquist_hz", {}).get("value") == 8000.0,
           j16.get("spectrum", {}).get("nyquist_hz"))
     check("v1.6.2: 16 kHz spectrum.note names 16000, Nyquist, air and the -200 dB floor",

@@ -1,4 +1,4 @@
-# Digital Ear (Spectral Ear) v1.6.2
+# Digital Ear (Spectral Ear) v1.7.0
 
 Digital Ear (Spectral Ear) turns any mix into a labeled, measured-only JSON or text report — no mood or genre guesses, and no silent fallbacks if decoding fails. It covers ITU-R BS.1770-4 loudness and true peak, 1/3-octave spectrum gaps and resonances, per-band stereo correlation, DC offset and clipping runs, A-B reference comparison, loop-seam checks, optional PNG charts, and an importable Python API with a compact `--format agent` mode. MIT-licensed by Ultrademic Studios.
 
@@ -35,6 +35,14 @@ If a library is missing, the file cannot be decoded, or the audio is empty, sile
 - `requirements.txt` — core Python dependencies (no matplotlib)
 - `requirements-plot.txt` — optional dependency for `plot_ear.py` (`matplotlib>=3.7`)
 - `tests/` — synthetic checks and invalid-input fixtures
+
+## What's new in v1.7.0
+
+- **Harmonic / percussive split (new top-level `hpss` block, `basis: derived`):** `librosa.decompose.hpss` (median-filter kernel 31, soft masks, power 2, margin 1) on the magnitude STFT (n_fft 2048, hop 1024) of the mono mix, resampled to 22,050 Hz so a 6-minute track stays well inside the 60 s analyzer timeout. It reports `harmonic_share_pct`, `percussive_share_pct` and `residual_share_pct` of the STFT energy. With margin 1 the two masks add up to 1, so |H| + |P| = |S| in every bin; because the masks are soft, the squared energies leave a residual: residual = sum(|S|^2) - sum(|H|^2) - sum(|P|^2) = sum(2|H||P|). The three shares add up to 100%. `hpr_db` = 10*log10(harmonic energy / percussive energy), or null with a note if either is zero. `bands` gives the same split for low (< 250 Hz), mid (250-4000 Hz) and high (4000-11025 Hz). When the native sample rate is below 44.1 kHz, `hpss.note` names the Nyquist limit and any band that is partly or fully above it is noted. Digitally silent files are still rejected (exit 5) before this step. The text report prints a `HARMONIC / PERCUSSIVE` line, and `--format agent` keeps the block. HPSS is a signal split, not source separation.
+- **Section cues: `--format srt` and `--format vtt`:** the estimated section spans (0 s to the end) as SubRip or WebVTT cues. Each cue is labelled `Section N [estimate]` plus that section's measured RMS (dBFS, and dB vs the track) and spectral centroid. No verse/chorus names are guessed. Cues are contiguous, at least 1 ms long, and the last cue ends at the reported duration. Spectral Ear sections are structural macro segments, often longer than ideal Whisper chunks; they are useful as chapter or alignment cuts, or as input to downstream slicing.
+- **`spectrogram.png` (optional, `plot_ear.py`):** a dark log-frequency spectrogram of the mono mix at the file's native sample rate, with estimated section boundaries. If the native rate is below 44.1 kHz, a dashed line marks the native Nyquist limit and the area above it is shaded. It needs the audio file; with only a JSON report it is skipped with a message on stderr, and `spectrum.png` and `dynamics.png` are still written.
+- **`compare.py`:** new `hpss` deltas (harmonic, percussive and residual share in percentage points, and `hpr_db`). If either report is older than 1.7.0, they are null with a note.
+- All earlier fields are unchanged apart from the version string.
 
 ## What's new in v1.6.2
 
@@ -168,6 +176,8 @@ python analyze.py TRACK --format text
 python analyze.py TRACK --json-out out.json --text-out out.txt
 python analyze.py TRACK --format json
 python analyze.py TRACK --format agent   # compact JSON for AI agents / LLM prompts (v1.6.1)
+python analyze.py TRACK --format srt     # section spans as SubRip cues (v1.7.0)
+python analyze.py TRACK --format vtt     # section spans as WebVTT cues (v1.7.0)
 
 # duration guard before decoding (e.g. 6 minutes = 360 s)
 python run_ear.py TRACK --max-duration-s 360
@@ -176,11 +186,11 @@ python run_ear.py TRACK --max-duration-s 360
 python compare.py target.wav reference.wav --format both
 
 # optional PNG charts
-python plot_ear.py TRACK --out-dir plots
+python plot_ear.py TRACK --out-dir plots   # also writes spectrogram.png (v1.7.0)
 python plot_ear.py target.json --compare reference.wav --out-dir plots
 ```
 
-`--format` may be `text`, `json`, or `both` (the default: a text report, then the JSON). `analyze.py` also accepts `--input` / `-i` instead of a positional path.
+`--format` may be `text`, `json`, `both` (the default: a text report, then the JSON), `agent` (compact JSON, v1.6.1), or `srt` / `vtt` (section cues, v1.7.0). `analyze.py` also accepts `--input` / `-i` instead of a positional path.
 
 ### Exit codes
 
@@ -246,13 +256,14 @@ Tests generate synthetic tones on the fly. No commercial or unreleased tracks ar
 
 ```bash
 python -m unittest tests.test_digital_ear -v
-python tests/test_gaps.py      # gap detector; also runs test_v15.py and test_v16.py
+python tests/test_gaps.py      # gap detector; also runs test_v15.py, test_v16.py and test_v17.py
 python tests/test_v15.py      # loudness, true peak, compare.py
 python tests/test_v16.py      # per-band stereo, integrity, peaks, plot_ear.py
+python tests/test_v17.py      # HPSS split, --format srt / --format vtt, compare.py hpss, spectrogram.png
 python tests/check_basis.py examples/test_synth.json
 ```
 
-`tests/test_gaps.py`, `tests/test_v15.py` and `tests/test_v16.py` are standalone scripts, so run them directly as shown rather than through `unittest discover`. `tests/empty.wav` (0 bytes), `tests/fake.mp3`, and `tests/notaudio.txt` are tiny invalid-input fixtures. Everything else is written to `tests/_generated/` at runtime.
+`tests/test_gaps.py`, `tests/test_v15.py`, `tests/test_v16.py` and `tests/test_v17.py` are standalone scripts, so run them directly as shown rather than through `unittest discover`. `tests/empty.wav` (0 bytes), `tests/fake.mp3`, and `tests/notaudio.txt` are tiny invalid-input fixtures. Everything else is written to `tests/_generated/` at runtime.
 
 ## Known limits
 
