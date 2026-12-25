@@ -90,7 +90,7 @@ try:
 
     reps = {k: report(v) for k, v in files.items()}
     for k, j in reps.items():
-        check(f"{k}: tool is spectral-ear 1.6", j["tool"] == "spectral-ear 1.6.1", j["tool"])
+        check(f"{k}: tool is spectral-ear 1.6", j["tool"] == "spectral-ear 1.6.2", j["tool"])
 
     st = reps["stereo 1 kHz sine (peak -20 dBFS)"]["loudness"]
     mo = reps["mono 1 kHz sine (peak -20 dBFS)"]["loudness"]

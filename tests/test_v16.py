@@ -84,7 +84,7 @@ try:
     # ---------------- per-band stereo correlation
     mono = pink(n, rng) * 0.1
     jm = report(write("mono.wav", mono))
-    check("tool is spectral-ear 1.6.1", jm["tool"] == "spectral-ear 1.6.1", jm["tool"])
+    check("tool is spectral-ear 1.6.2", jm["tool"] == "spectral-ear 1.6.2", jm["tool"])
     bc = jm["stereo"].get("band_correlation")
     check("mono file: stereo.band_correlation is null with a note",
           isinstance(bc, dict) and bc.get("value", "missing") is None and "note" in bc and "bands" not in bc, bc and bc.get("note"))
@@ -277,8 +277,8 @@ try:
     am161 = importlib.util.module_from_spec(spec161)
     spec161.loader.exec_module(am161)
     api = am161.analyze_file(os.path.join(nd, "pink_flat.wav"))
-    check("analyze_file() returns a report dict with tool spectral-ear 1.6.1",
-          isinstance(api, dict) and api.get("tool") == "spectral-ear 1.6.1" and api.get("schema") == "spectral_ear_measured_v1", api.get("tool") if isinstance(api, dict) else api)
+    check("analyze_file() returns a report dict with tool spectral-ear 1.6.2",
+          isinstance(api, dict) and api.get("tool") == "spectral-ear 1.6.2" and api.get("schema") == "spectral_ear_measured_v1", api.get("tool") if isinstance(api, dict) else api)
     try:
         am161.analyze_file(os.path.join(tmp, "missing.wav"))
         check("analyze_file(missing) raises AnalyzerError with code 2", False, "no exception")
@@ -360,6 +360,73 @@ try:
     bc = mono_ag["stereo"]["band_correlation"]
     check("mono track: agent output keeps the mono note on stereo.band_correlation",
           bc.get("value", "x") is None and "note" in bc, bc)
+
+    # ---------------- v1.6.2: low sample-rate / Nyquist warning note
+    rng162 = np.random.default_rng(162)
+    p16 = os.path.join(tmp, "sr16k_stereo.wav")
+    sf.write(p16, rng162.standard_normal((16000 * 6, 2)) * 0.1, 16000, subtype="FLOAT")
+    pm16 = os.path.join(tmp, "sr16k_mono.wav")
+    sf.write(pm16, rng162.standard_normal(16000 * 6) * 0.1, 16000, subtype="FLOAT")
+    p441 = write("sr441_stereo.wav", rng162.standard_normal((SR * 6, 2)) * 0.1)
+
+    def cli162(path, fmt):
+        return subprocess.run([PY, os.path.join(ROOT, "analyze.py"), path, "--format", fmt], capture_output=True, text=True)
+
+    r = cli162(p16, "json")
+    j16 = strict(r.stdout) if r.returncode == 0 else {}
+    sn = j16.get("spectrum", {}).get("note") or ""
+    bn = j16.get("stereo", {}).get("band_correlation", {}).get("note") or ""
+    check("v1.6.2: 16 kHz file --format json exits 0", r.returncode == 0, r.stderr[-200:])
+    check("v1.6.2: tool is spectral-ear 1.6.2", j16.get("tool") == "spectral-ear 1.6.2", j16.get("tool"))
+    check("v1.6.2: 16 kHz spectrum.nyquist_hz is 8000.0", j16.get("spectrum", {}).get("nyquist_hz", {}).get("value") == 8000.0,
+          j16.get("spectrum", {}).get("nyquist_hz"))
+    check("v1.6.2: 16 kHz spectrum.note names 16000, Nyquist, air and the -200 dB floor",
+          "16000" in sn and "nyquist" in sn.lower() and "air" in sn and "-200 dB" in sn, sn)
+    check("v1.6.2: 16 kHz spectrum.note says air only covers 7000-8000 Hz", "air only covers 7000-8000 Hz" in sn, sn)
+    check("v1.6.2: 16 kHz stereo band_correlation.note names 16000 and Nyquist",
+          "16000" in bn and "nyquist" in bn.lower(), bn)
+    check("v1.6.2: 16 kHz stereo band_correlation.note keeps the existing band-edge note",
+          "Band edges are filter" in bn, bn)
+
+    r = cli162(p16, "agent")
+    a16 = strict(r.stdout) if r.returncode == 0 else {}
+    check("v1.6.2: 16 kHz --format agent exits 0 and is valid strict JSON", r.returncode == 0 and isinstance(a16, dict), r.stderr[-200:])
+    check("v1.6.2: 16 kHz agent output keeps spectrum.note", a16.get("spectrum", {}).get("note") == sn and bool(sn))
+    check("v1.6.2: 16 kHz agent output keeps stereo.band_correlation.note",
+          a16.get("stereo", {}).get("band_correlation", {}).get("note") == bn and bool(bn))
+    probs = basis_problems(a16)
+    check("v1.6.2: 16 kHz agent output passes basis_problems()", not probs, probs[:5])
+    probs = basis_problems(j16)
+    check("v1.6.2: 16 kHz json output passes basis_problems()", not probs, probs[:5])
+
+    r = cli162(p16, "text")
+    lines = r.stdout.splitlines()
+    note_lines = [i for i, l in enumerate(lines) if l.startswith("NOTE:")]
+    check("v1.6.2: 16 kHz text report has one NOTE line under the file header mentioning 16000 and Nyquist",
+          r.returncode == 0 and len(note_lines) == 1 and note_lines[0] <= 3
+          and "16000" in lines[note_lines[0]] and "Nyquist" in lines[note_lines[0]], lines[:4])
+
+    r = cli162(p441, "json")
+    j441 = strict(r.stdout) if r.returncode == 0 else {}
+    bn441 = j441.get("stereo", {}).get("band_correlation", {}).get("note") or ""
+    check("v1.6.2: 44.1 kHz stereo file has no spectrum.note",
+          r.returncode == 0 and "note" not in j441.get("spectrum", {}), j441.get("spectrum", {}).get("note"))
+    check("v1.6.2: 44.1 kHz stereo band_correlation.note has no upsampled/Nyquist note",
+          "upsampled" not in bn441.lower() and "nyquist" not in bn441.lower(), bn441)
+    r = cli162(p441, "text")
+    check("v1.6.2: 44.1 kHz text report has no NOTE line", r.returncode == 0 and "\nNOTE:" not in r.stdout)
+
+    r = cli162(pm16, "json")
+    jm16 = strict(r.stdout) if r.returncode == 0 else {}
+    bm = jm16.get("stereo", {}).get("band_correlation", {}).get("note") or ""
+    check("v1.6.2: mono 16 kHz file keeps its mono band_correlation.note",
+          r.returncode == 0 and "mono" in bm.lower() and "upsampled" not in bm.lower(), bm)
+    check("v1.6.2: mono 16 kHz file still has spectrum.note", "16000" in (jm16.get("spectrum", {}).get("note") or ""))
+    r = cli162(pm16, "agent")
+    am16 = strict(r.stdout) if r.returncode == 0 else {}
+    check("v1.6.2: mono 16 kHz agent output keeps the mono note and spectrum.note",
+          r.returncode == 0 and am16.get("stereo", {}).get("band_correlation", {}).get("note") == bm
+          and "16000" in (am16.get("spectrum", {}).get("note") or ""), bm)
 
 finally:
     shutil.rmtree(tmp, ignore_errors=True)

@@ -14,6 +14,10 @@ Basis labels used in the output:
   interpretation  - not produced by this tool (no mood/genre claims)
 
 Changelog:
+  v1.6.2  Low-sample-rate warning: when the native sample rate is below the 44.1 kHz analysis rate, a
+        note on spectrum (spectrum.note) and on stereo.band_correlation (stereo files) says the audio was
+        upsampled and names the Nyquist limit and the bands it truncates or removes. The text report prints
+        a NOTE line under the file header. Files at 44.1 kHz or above are unchanged apart from the version.
   v1.6.1  Importable API: analyze_file(path) returns the report dict (raises AnalyzerError, with .code).
         New optional --format agent: compact JSON (agent_compact: true) with the same values and basis
         labels, minus verbose method/limits strings. Existing text/json/both output is unchanged.
@@ -47,7 +51,7 @@ import subprocess
 import sys
 import tempfile
 
-TOOL_VERSION = "spectral-ear 1.6.1"
+TOOL_VERSION = "spectral-ear 1.6.2"
 ANALYSIS_SR = 44100          # analysis rate; keeps the >7 kHz "air" band meaningful
 HOP = 512
 N_FFT = 2048
@@ -765,6 +769,12 @@ def analyze(path, mods):
     if channels > 2:
         stereo_block["note"] = f"{channels}-channel file; stereo metrics use channels 1-2 only"
     stereo_block["band_correlation"] = band_correlation(y, sr, channels, is_stereo, dual_mono, np, sps)
+    nyq_note = nyquist_warning(native_sr)
+    if nyq_note and is_stereo:
+        bc = stereo_block["band_correlation"]
+        extra = (f"upsampled from native {native_sr} Hz: no real content above the Nyquist limit "
+                 f"({native_sr / 2.0:g} Hz) (upper bands capped/absent)")
+        bc["note"] = (bc["note"] + "; " + extra) if bc.get("note") else extra
 
     crest = db(peak, np) - db(rms_total, np)
     t3_c, t3_l, t3_h, t3_lv = third_octave_levels(mono, sr, np, sps)
@@ -827,6 +837,8 @@ def analyze(path, mods):
         "interpretation": {"mood": None, "genre": None, "basis": "interpretation",
                            "note": "Not measured. This tool does not infer mood or genre; any such claim is the reader's interpretation."},
     }
+    if nyq_note:
+        result["spectrum"]["note"] = nyq_note
     return result
 
 
@@ -1002,6 +1014,8 @@ def text_report(res):
     L.append(f"SPECTRAL EAR REPORT: {f['name']}")
     L.append(f"{f['duration_s']['value']} s | {f['channels']['value']} ch | {f['native_sample_rate_hz']['value']} Hz | "
              f"all values [measured] unless tagged [estimate]")
+    if res["spectrum"].get("note"):
+        L.append("NOTE: " + res["spectrum"]["note"])
     L.append("")
     L.append("TIMELINE (sections)")
     L.append(f"  boundaries [estimate, {res['timeline']['section_boundaries']['method']}]")
@@ -1140,6 +1154,31 @@ def check_input_path(path):
         raise AnalyzerError(f"input file '{path}' is empty (0 bytes).", 5)
 
 
+def nyquist_warning(native_sr):
+    """Warning text for files whose native sample rate is below ANALYSIS_SR (they are upsampled for analysis),
+    or None when native_sr >= ANALYSIS_SR. Names the Nyquist limit and which BANDS it truncates or removes."""
+    if native_sr >= ANALYSIS_SR:
+        return None
+    nyq = native_sr / 2.0
+    partial, absent = [], []
+    for name, lo, hi in BANDS:
+        top = hi if hi else ANALYSIS_SR / 2.0
+        if nyq <= lo:
+            absent.append(name)
+        elif nyq < top:
+            partial.append(f"{name} only covers {lo:g}-{nyq:g} Hz")
+    parts = []
+    if partial:
+        parts.append("partially above Nyquist: " + ", ".join(partial))
+    if absent:
+        parts.append("completely above Nyquist (absent): " + ", ".join(absent))
+    impact = ("; ".join(parts) + ". ") if parts else ""
+    return (f"upsampled from native {native_sr} Hz to {ANALYSIS_SR} Hz: no real audio content exists above the "
+            f"Nyquist limit ({nyq:g} Hz). " + impact +
+            "Upsampling cannot recreate content above that limit; 1/3-octave bands whose lower edge is above "
+            "Nyquist carry no real energy (near the -200 dB floor), and band shares above it are not meaningful.")
+
+
 def analyze_file(path):
     """Import dependencies and analyze `path`, returning the report dict.
 
@@ -1151,7 +1190,7 @@ def analyze_file(path):
 
 
 # --------------------------------------------------------------------------- compact agent output (v1.6.1)
-_NOTE_KEEP_WORDS = ("mono", "single-channel", "silent", "unavailable", "not available", "undefined", "dual")
+_NOTE_KEEP_WORDS = ("mono", "single-channel", "silent", "nyquist", "upsampled", "unavailable", "not available", "undefined", "dual")
 
 
 def compact_report(report):

@@ -1,4 +1,4 @@
-# Digital Ear (Spectral Ear) v1.6.1
+# Digital Ear (Spectral Ear) v1.6.2
 
 Digital Ear (Spectral Ear) turns any mix into a labeled, measured-only JSON or text report — no mood or genre guesses, and no silent fallbacks if decoding fails. It covers ITU-R BS.1770-4 loudness and true peak, 1/3-octave spectrum gaps and resonances, per-band stereo correlation, DC offset and clipping runs, A-B reference comparison, loop-seam checks, optional PNG charts, and an importable Python API with a compact `--format agent` mode. MIT-licensed by Ultrademic Studios.
 
@@ -35,6 +35,10 @@ If a library is missing, the file cannot be decoded, or the audio is empty, sile
 - `requirements.txt` — core Python dependencies (no matplotlib)
 - `requirements-plot.txt` — optional dependency for `plot_ear.py` (`matplotlib>=3.7`)
 - `tests/` — synthetic checks and invalid-input fixtures
+
+## What's new in v1.6.2
+
+- **Low sample-rate / Nyquist warning:** when a file's native sample rate is below the 44.1 kHz analysis rate, the file is upsampled and nothing above its Nyquist limit (half the native rate) is real. The report now says so: `spectrum.note` names the native rate, the analysis rate and the Nyquist limit, and lists which bands are partially truncated (for example, on a 16 kHz file `air` only covers 7000-8000 Hz) or completely above Nyquist, and notes that 1/3-octave bands whose lower edge is above Nyquist sit near the -200 dB floor. On stereo files `stereo.band_correlation.note` gets a short matching note (existing mono and dual-mono notes are kept), and the text report prints a `NOTE:` line under the file header. `--format agent` keeps both notes. Files at 44.1 kHz or above are unchanged apart from the version string.
 
 ## What's new in v1.6.1
 
